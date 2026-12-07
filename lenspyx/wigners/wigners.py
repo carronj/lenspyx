@@ -65,12 +65,13 @@ Invert correlation function to get power spectrum:
 
 >>> from lenspyx.wigners import wignercoeff, get_thgwg
 >>> lmax = 2000
->>> npts = (lmax + 2) // 2
+>>> # ξ(θ) d^ℓ(θ) has degree up to 2 lmax: lmax + 1 GL points make the quadrature exact
+>>> npts = lmax + 1
 >>> theta, weights = get_thgwg(npts)
 >>> # Measure ξ(θ) from data
 >>> xi_measured = measure_correlation(theta)
->>> # Compute C_ℓ = 2π Σ_θ ξ(θ) d^ℓ_{s1,s2}(θ)
->>> cl_recovered = wignercoeff(xi_measured, theta, s1=2, s2=2, lmax=lmax)
+>>> # Compute C_ℓ = 2π Σ_θ w(θ) ξ(θ) d^ℓ_{s1,s2}(θ): the quadrature weights must be applied to ξ
+>>> cl_recovered = wignercoeff(xi_measured * weights, theta, s1=2, s2=2, lmax=lmax)
 
 Convolve two correlation functions:
 
@@ -100,6 +101,7 @@ References
 """
 from __future__ import annotations
 import numpy as np
+import numpy.typing as npt
 from ducc0.sht import alm2leg, leg2alm
 from ducc0.misc import GL_thetas, GL_weights
 
@@ -118,11 +120,14 @@ def _ducc_index_dtype():
 
 _MDTYPE = _ducc_index_dtype()
 
+RealArray = npt.NDArray[np.float64]
+ComplexArray = npt.NDArray[np.complex128]
+
 GL_cache = {}
 verbose = False
 
 
-def wignerpos(cl: np.ndarray[float], theta: np.ndarray[float], s1: int, s2: int):
+def wignerpos(cl: RealArray, theta: RealArray, s1: int, s2: int) -> RealArray:
     r"""Produces Wigner small-d transform defined by
 
     .. math::
@@ -159,7 +164,7 @@ def wignerpos(cl: np.ndarray[float], theta: np.ndarray[float], s1: int, s2: int)
     return wigner4pos(cl, None, theta, s1, s2)[0 if s2 >= 0 else 1]
 
 
-def wigner4pos(gl: np.ndarray[float], cl: np.ndarray[float] or None, theta: np.ndarray[float], s1: int, s2: int):
+def wigner4pos(gl: RealArray, cl: RealArray | None, theta: RealArray, s1: int, s2: int) -> RealArray:
     r"""Compute 4 Wigner correlation functions in one go.
 
     Parameters
@@ -246,7 +251,7 @@ def wigner4pos(gl: np.ndarray[float], cl: np.ndarray[float] or None, theta: np.n
         return wig
 
 
-def wignerd(l: int, s1: int, s2: int, theta: np.ndarray):
+def wignerd(l: int, s1: int, s2: int, theta: RealArray) -> RealArray:
     r"""Returns Wigner small-d functions for a specific multipole.
 
     Computes the normalized Wigner d-functions:
@@ -289,7 +294,7 @@ def wignerd(l: int, s1: int, s2: int, theta: np.ndarray):
     return wigner4pos(gl, None, theta, s1, s2)
 
 
-def wignercoeff(xi: np.ndarray[float], theta: np.ndarray[float], s1: int, s2: int, lmax: int):
+def wignercoeff(xi: RealArray, theta: RealArray, s1: int, s2: int, lmax: int) -> RealArray:
     r"""Computes spectrum of Wigner small-d correlation function (adjoint to wignerpos).
 
     This is the adjoint transform that converts a correlation function to its
@@ -319,12 +324,16 @@ def wignercoeff(xi: np.ndarray[float], theta: np.ndarray[float], s1: int, s2: in
 
     Notes
     -----
-    This function implements the adjoint operation to :func:`wignerpos`. It is used
-    to estimate power spectra from measured correlation functions.
+    This function implements the adjoint operation to :func:`wignerpos`. No quadrature
+    weights are applied internally. To invert :func:`wignerpos`, pass ``xi * weights``
+    with ``theta, weights = get_thgwg(npts)`` and ``npts >= lmax + 1``, so that
+    ``wignercoeff(wignerpos(cl, theta, s1, s2) * weights, theta, s1, s2, lmax)``
+    recovers ``cl`` (for ℓ ≥ max(|s1|, |s2|)).
 
     See Also
     --------
     wignerpos : Forward transform (spectrum to correlation function)
+    get_thgwg : Gauss-Legendre points and weights for the inversion
 
     """
     if s1 < 0:
@@ -354,8 +363,26 @@ def wignercoeff(xi: np.ndarray[float], theta: np.ndarray[float], s1: int, s2: in
         return sgn * cl * fac
 
 
-def wignerc(cl1: np.ndarray[float or complex], cl2:np.ndarray[float or complex], s1: int, t1: int, s2: int, t2: int,
-            lmax_out: int = -1):
+def _wignerpos_real_or_complex(cl: RealArray | ComplexArray, theta: RealArray, s1: int, s2: int
+                               ) -> RealArray | ComplexArray:
+    """wignerpos applied separately to the real and imaginary parts of a possibly complex spectrum."""
+    xi_real = wignerpos(np.real(cl), theta, s1, s2)
+    if not np.iscomplexobj(cl):
+        return xi_real
+    return xi_real + 1j * wignerpos(np.imag(cl), theta, s1, s2)
+
+
+def _wignercoeff_real_or_complex(xi: RealArray | ComplexArray, theta: RealArray, s1: int, s2: int, lmax: int
+                                 ) -> RealArray | ComplexArray:
+    """wignercoeff applied separately to the real and imaginary parts of a possibly complex correlation function."""
+    cl_real = wignercoeff(np.real(xi), theta, s1, s2, lmax)
+    if not np.iscomplexobj(xi):
+        return cl_real
+    return cl_real + 1j * wignercoeff(np.imag(xi), theta, s1, s2, lmax)
+
+
+def wignerc(cl1: RealArray | ComplexArray, cl2: RealArray | ComplexArray, s1: int, t1: int, s2: int, t2: int,
+            lmax_out: int = -1) -> RealArray | ComplexArray:
     r"""Convolution of two Wigner small-d correlation functions.
 
     Computes the power spectrum of the product of two correlation functions:
@@ -415,26 +442,14 @@ def wignerc(cl1: np.ndarray[float or complex], cl2:np.ndarray[float or complex],
         if not 'tht wg %s' % npts in GL_cache.keys():
             GL_cache['tht wg %s' % npts] = get_thgwg(npts)
         tht, wg = GL_cache['tht wg %s' % npts]
-        if np.iscomplexobj(cl1):
-            xi1 = wignerpos(np.real(cl1), tht, s1, t1) + 1j * wignerpos(np.imag(cl1), tht, s1, t1)
-        else:
-            xi1 = wignerpos(cl1, tht, s1, t1)
-        if np.iscomplexobj(cl2):
-            xi2 = wignerpos(np.real(cl2), tht, s2, t2) + 1j * wignerpos(np.imag(cl2), tht, s2, t2)
-        else:
-            xi2 = wignerpos(cl2, tht, s2, t2)
-        xi1xi2w = xi1 * xi2 * wg
-        if np.iscomplexobj(xi1xi2w):
-            ret = wignercoeff(np.real(xi1xi2w), tht, so, to, lmax_out)
-            ret = ret + 1j * wignercoeff(np.imag(xi1xi2w), tht, so, to, lmax_out)
-            return ret
-        else:
-            return wignercoeff(xi1xi2w, tht, so, to, lmax_out)
+        xi1 = _wignerpos_real_or_complex(cl1, tht, s1, t1)
+        xi2 = _wignerpos_real_or_complex(cl2, tht, s2, t2)
+        return _wignercoeff_real_or_complex(xi1 * xi2 * wg, tht, so, to, lmax_out)
     else:
         return np.zeros(lmax_out + 1, dtype=float)
 
 
-def wignerdl(s1: int, s2: int, theta: float, lmax: int):
+def wignerdl(s1: int, s2: int, theta: float, lmax: int) -> RealArray:
     r"""Returns the Wigner d-function for all multipoles.
 
     Computes the Wigner d-function:
@@ -475,7 +490,7 @@ def wignerdl(s1: int, s2: int, theta: float, lmax: int):
     return wignercoeff(np.array([1.]), np.array([theta]), s1, s2, lmax) / (2 * np.pi)
 
 
-def get_thgwg(npts: int):
+def get_thgwg(npts: int) -> tuple[RealArray, RealArray]:
     """Gauss-Legendre integration points and weights from DUCC0.
 
     Provides quadrature points and weights for integration over the interval [0, π],
@@ -512,7 +527,7 @@ def get_thgwg(npts: int):
     return tht, wg
 
 
-def get_xgwg(a: float, b: float, npts: int):
+def get_xgwg(a: float, b: float, npts: int) -> tuple[RealArray, RealArray]:
     """Gauss-Legendre points and weights for integration over an arbitrary interval.
 
     Provides quadrature points and weights for integration over the interval [a, b].
