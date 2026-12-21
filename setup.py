@@ -15,13 +15,11 @@ setup(
     packages=['lenspyx', 'lenspyx.remapping', 'lenspyx.tests', 'lenspyx.wigners', 'lenspyx.qest'],
     url='https://github.com/carronj/lenspyx',
     author='Julien Carron',
-    data_files=[('lenspyx/data/cls', ['lenspyx/data/cls/FFP10_wdipole_lensedCls.dat',
-                                      'lenspyx/data/cls/FFP10_wdipole_gradlensedCls.dat',
-                                      'lenspyx/data/cls/FFP10_wtensors_tensCls.dat',
-                                      'lenspyx/data/cls/FFP10_wdipole_lenspotentialCls.dat'])],
+    package_data={'lenspyx': ['data/cls/*.dat']},
     author_email='to.jcarron@gmail.com',
     description='lensed CMB sims pipe',
     install_requires=['ducc0'],
-    long_description=long_description,)
+    long_description=long_description,
+    long_description_content_type='text/markdown',)
  #   configuration=configuration)
 
